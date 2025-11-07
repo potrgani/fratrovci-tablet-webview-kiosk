@@ -1,0 +1,54 @@
+---
+title: App Suggestions
+description: Other apps to enhance your Kiosk device
+---
+
+import { APP_NAME } from '@/config/app'
+
+## 1. App Lock
+
+In case your device credentials is bypassed or compromised, you may
+find it worthwide to add another protection layer for sensitive applications.
+
+For example, using [App Lock](https://github.com/PranavPurwar/AppLock),
+an Open Source Android App Locker & Privacy Guard.
+
+## 2. FMD Android
+
+In case the Kiosk device is lost or stolen, having a way to trace its location
+("Find My Device") can prove useful.
+
+Using [FMD Android](https://gitlab.com/fmd-foss/fmd-android), you can find your
+device via SMS, instant messengers, or a web interface using
+[FMD Server](https://gitlab.com/fmd-foss/fmd-server)
+which you can either self-host or use the hosted server linked on the
+[official site](https://fmd-foss.org).
+
+FMD allows you to locate, ring, wipe and issue other commands to your device
+when it's lost. It aims to be a secure open source alternative to
+[Google's Find Hub](https://play.google.com/store/apps/details?id=com.google.android.apps.adm).
+
+## 3. Stay Put
+
+[Stay Put - Unplug Alert](https://codeberg.org/y20k/stayput) deters casual
+theft by triggering a loud alarm if someone unplugs your device, and requires
+biometrics or device credentials to "disarm" it.
+
+This can be useful if you need to leave your Kiosk device temporarily unattended.
+
+## 4. Termux
+
+While {APP_NAME} supports uploading local HTML files to the Android Webview, for
+web applications that heavily utilises JavaScript/routing, e.g. a single-page app
+built with React or Angular, this may not suffice.
+
+In these advanced use cases, we recommend installing an android terminal emulator
+such as [Termux](https://github.com/termux/termux-app), which can be used to host
+local web servers accessible at `http://localhost:<YOUR_PORT>`.
+
+## 5. Shizuku
+
+You can use [shizuku](https://github.com/RikkaApps/Shizuku) to run `adb` commands
+(e.g. together with termux) to set Webview Kiosk as a Device Owner.
+
+For more information, see the Device Owner section under [security](/docs/security).

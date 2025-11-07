@@ -1,0 +1,220 @@
+package uk.nktnet.webviewkiosk.ui.components.webview
+
+import android.graphics.Paint
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.toSize
+import androidx.compose.ui.zIndex
+import androidx.navigation.NavController
+import uk.nktnet.webviewkiosk.R
+import uk.nktnet.webviewkiosk.config.Screen
+import uk.nktnet.webviewkiosk.config.SystemSettings
+import kotlin.math.roundToInt
+
+data class Bounds(val minX: Float, val minY: Float, val maxX: Float, val maxY: Float)
+
+fun clampOffset(x: Float, y: Float, bounds: Bounds): Pair<Float, Float> =
+    x.coerceIn(bounds.minX, bounds.maxX) to y.coerceIn(bounds.minY, bounds.maxY)
+
+fun calculateBounds(boxBounds: Rect?, buttonSizePx: Float): Bounds {
+    val minX = boxBounds?.left ?: 0f
+    val minY = boxBounds?.top ?: 0f
+    val maxX = (boxBounds?.right ?: buttonSizePx) - buttonSizePx
+    val maxY = (boxBounds?.bottom ?: buttonSizePx) - buttonSizePx
+    return Bounds(
+        minX,
+        minY,
+        maxX.coerceAtLeast(minX),
+        maxY.coerceAtLeast(minY)
+    )
+}
+
+@Composable
+fun MenuItem(text: String, iconRes: Int, tint: Color, onClick: () -> Unit) {
+    DropdownMenuItem(
+        text = { Text(text, color = tint) },
+        onClick = onClick,
+        leadingIcon = {
+            Icon(
+                painter = painterResource(iconRes),
+                contentDescription = null,
+                modifier = Modifier.size(24.dp),
+                tint = tint
+            )
+        }
+    )
+}
+
+@Composable
+fun FloatingMenuButton(
+    onHomeClick: () -> Unit,
+    onLockClick: () -> Unit,
+    navController: NavController,
+) {
+    val context = LocalContext.current
+    val systemSettings = remember { SystemSettings(context) }
+    val density = LocalDensity.current
+    val buttonSizeDp = 64.dp
+    val buttonSizePx = with(density) { buttonSizeDp.toPx() }
+
+    var boxBounds by remember { mutableStateOf<Rect?>(null) }
+    var offsetX by remember { mutableFloatStateOf(-1f) }
+    var offsetY by remember { mutableFloatStateOf(-1f) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var isDragging by remember { mutableStateOf(false) }
+    var visible by remember { mutableStateOf(false) }
+
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val tintColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.95f)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Transparent)
+            .windowInsetsPadding(WindowInsets.safeContent)
+            .onGloballyPositioned { coordinates ->
+                val size = coordinates.size.toSize()
+                val bounds = Rect(0f, 0f, size.width, size.height)
+                boxBounds = bounds
+
+                if (offsetX < 0f || offsetY < 0f) {
+                    val marginPx = with(density) { 40.dp.toPx() }
+                    val b = calculateBounds(bounds, buttonSizePx)
+                    val savedX = systemSettings.menuOffsetX
+                    val savedY = systemSettings.menuOffsetY
+                    val (clampedX, clampedY) = clampOffset(
+                        savedX.takeIf { it in b.minX..b.maxX }
+                            ?: (b.maxX - marginPx).coerceAtLeast(b.minX),
+                        savedY.takeIf { it in b.minY..b.maxY }
+                            ?: (b.maxY - marginPx).coerceAtLeast(b.minY),
+                        b
+                    )
+                    offsetX = clampedX
+                    offsetY = clampedY
+                    visible = true
+                }
+            }
+    ) {
+        if (isDragging) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .blur(16.dp)
+                    .background(MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.1f))
+                    .zIndex(0f)
+                    .border(2.dp, primaryColor)
+            )
+        }
+
+        val bounds = calculateBounds(boxBounds, buttonSizePx)
+        Box(
+            modifier = Modifier
+                .zIndex(1f)
+                .offset {
+                    val (clampedX, clampedY) = clampOffset(offsetX, offsetY, bounds)
+                    IntOffset(clampedX.roundToInt(), clampedY.roundToInt())
+                }
+                .alpha(if (visible) 1f else 0f)
+                .size(buttonSizeDp)
+                .drawBehind {
+                    val radiusPx = size.minDimension / 2
+                    drawContext.canvas.nativeCanvas.apply {
+                        drawCircle(
+                            radiusPx, radiusPx, radiusPx,
+                            Paint().apply {
+                                color = primaryColor.toArgb()
+                                isAntiAlias = true
+                                setShadowLayer(
+                                    20.dp.toPx(),
+                                    0f,
+                                    0f,
+                                    primaryColor.toArgb()
+                                )
+                            }
+                        )
+                    }
+                }
+                .clip(CircleShape)
+                .background(primaryColor)
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragStart = { isDragging = true },
+                        onDragEnd = { isDragging = false },
+                        onDragCancel = { isDragging = false }
+                    ) { change, dragAmount ->
+                        change.consume()
+                        val (clampedX, clampedY) = clampOffset(
+                            offsetX + dragAmount.x, offsetY + dragAmount.y, bounds
+                        )
+                        offsetX = clampedX
+                        offsetY = clampedY
+                        systemSettings.menuOffsetX = offsetX
+                        systemSettings.menuOffsetY = offsetY
+                    }
+                }
+        ) {
+            IconButton(
+                onClick = { menuExpanded = true },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.baseline_build_24),
+                    contentDescription = "Menu",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(36.dp)
+                )
+            }
+
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false }
+            ) {
+                MenuItem(
+                    "Home",
+                    R.drawable.baseline_home_24,
+                    tintColor
+                ) {
+                    menuExpanded = false
+                    onHomeClick()
+                }
+                MenuItem(
+                    "Lock",
+                    R.drawable.baseline_lock_24,
+                    tintColor
+                ) {
+                    menuExpanded = false
+                    onLockClick()
+                }
+                MenuItem(
+                    "Settings",
+                    R.drawable.baseline_settings_24,
+                    tintColor
+                ) {
+                    menuExpanded = false
+                    navController.navigate(Screen.Settings.route)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,359 @@
+package uk.nktnet.webviewkiosk.ui.screens
+
+import android.webkit.CookieManager
+import android.webkit.HttpAuthHandler
+import android.widget.Toast
+import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.runtime.*
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.net.toUri
+import androidx.navigation.NavController
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import uk.nktnet.webviewkiosk.config.Constants
+import uk.nktnet.webviewkiosk.config.SystemSettings
+import uk.nktnet.webviewkiosk.config.UserSettings
+import uk.nktnet.webviewkiosk.config.option.AddressBarOption
+import uk.nktnet.webviewkiosk.config.option.BackButtonHoldActionOption
+import uk.nktnet.webviewkiosk.config.option.KioskControlPanelRegionOption
+import uk.nktnet.webviewkiosk.handlers.backbutton.BackPressHandler
+import uk.nktnet.webviewkiosk.handlers.InactivityTimeoutHandler
+import uk.nktnet.webviewkiosk.handlers.KioskControlPanel
+import uk.nktnet.webviewkiosk.states.LockStateSingleton
+import uk.nktnet.webviewkiosk.ui.components.webview.AddressBar
+import uk.nktnet.webviewkiosk.ui.components.webview.FloatingMenuButton
+import uk.nktnet.webviewkiosk.ui.components.webview.WebviewAwareSwipeRefreshLayout
+import uk.nktnet.webviewkiosk.ui.components.setting.BasicAuthDialog
+import uk.nktnet.webviewkiosk.ui.components.webview.LinkOptionsDialog
+import uk.nktnet.webviewkiosk.utils.SchemeType
+import uk.nktnet.webviewkiosk.utils.createCustomWebview
+import uk.nktnet.webviewkiosk.utils.enterImmersiveMode
+import uk.nktnet.webviewkiosk.utils.exitImmersiveMode
+import uk.nktnet.webviewkiosk.utils.getBlockInfo
+import uk.nktnet.webviewkiosk.utils.getMimeType
+import uk.nktnet.webviewkiosk.utils.isSupportedFileURLMimeType
+import uk.nktnet.webviewkiosk.utils.loadBlockedPage
+import uk.nktnet.webviewkiosk.utils.shouldBeImmersed
+import uk.nktnet.webviewkiosk.utils.tryLockTask
+import uk.nktnet.webviewkiosk.utils.webview.WebViewNavigation
+import uk.nktnet.webviewkiosk.utils.webview.html.generateFileMissingPage
+import uk.nktnet.webviewkiosk.utils.webview.html.generateUnsupportedMimeTypePage
+import uk.nktnet.webviewkiosk.utils.webview.resolveUrlOrSearch
+import java.io.File
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.delay
+
+@Composable
+fun WebviewScreen(navController: NavController) {
+    val context = LocalContext.current
+    val activity = LocalActivity.current
+    val focusManager = LocalFocusManager.current
+
+    val userSettings = remember { UserSettings(context) }
+    val systemSettings = remember { SystemSettings(context) }
+
+
+    val isLocked by LockStateSingleton.isLocked
+
+    val lastVisitedUrl = systemSettings.currentUrl.takeIf { it.isNotEmpty() } ?: userSettings.homeUrl
+    var urlBarText by remember {
+        mutableStateOf(
+            TextFieldValue(
+                lastVisitedUrl
+            )
+        )
+    }
+    var lastTouchTime by remember { mutableStateOf(System.currentTimeMillis()) }
+
+    // Resetiraj timer na svaki dodir ekrana
+    val touchModifier = Modifier.pointerInput(Unit) {
+        detectTapGestures {
+            lastTouchTime = System.currentTimeMillis()
+        }
+    }
+
+    var isSwipeRefreshing by remember { mutableStateOf(false) }
+    var addressBarHasFocus by remember { mutableStateOf(false) }
+
+    var linkToOpen by remember { mutableStateOf<String?>(null) }
+    var progress by remember { mutableIntStateOf(0) }
+
+//    val showAddressBar = when (userSettings.addressBarMode) {
+//        AddressBarOption.SHOWN -> true
+//        AddressBarOption.HIDDEN -> false
+//        AddressBarOption.HIDDEN_WHEN_LOCKED -> !isLocked
+//    }
+    val showAddressBar = false
+
+    var authHandler by remember { mutableStateOf<HttpAuthHandler?>(null) }
+    var authHost by remember { mutableStateOf<String?>(null) }
+    var authRealm by remember { mutableStateOf<String?>(null) }
+
+    var toastRef: Toast? = null
+    val showToast: (String) -> Unit = { msg ->
+        toastRef?.cancel()
+        toastRef = Toast.makeText(context, msg, Toast.LENGTH_SHORT).apply {
+            show()
+        }
+    }
+
+    val blacklistRegexes: List<Regex> by lazy {
+        userSettings.websiteBlacklist.lines()
+            .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+            .mapNotNull { runCatching { Regex(it) }.getOrNull() }
+    }
+
+    val whitelistRegexes: List<Regex> by lazy {
+        userSettings.websiteWhitelist.lines()
+            .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+            .mapNotNull { runCatching { Regex(it) }.getOrNull() }
+    }
+
+    DisposableEffect( activity, isLocked) {
+        if (activity != null) {
+            val shouldImmerse = shouldBeImmersed(activity, userSettings)
+            if (shouldImmerse) {
+                enterImmersiveMode(activity)
+            } else {
+                exitImmersiveMode(activity)
+            }
+        }
+        onDispose {
+            activity?.let { exitImmersiveMode(it) }
+        }
+    }
+
+    fun updateAddressBarAndHistory(url: String, originalUrl: String?) {
+        urlBarText = urlBarText.copy(text = url)
+        WebViewNavigation.appendWebviewHistory(
+            systemSettings,
+            url,
+            originalUrl,
+            userSettings.replaceHistoryUrlOnRedirect
+        )
+    }
+
+    val webView = createCustomWebview(
+        context = context,
+        config = uk.nktnet.webviewkiosk.utils.WebViewConfig(
+            systemSettings = systemSettings,
+            userSettings = userSettings,
+            blacklistRegexes = blacklistRegexes,
+            whitelistRegexes = whitelistRegexes,
+            showToast = showToast,
+            onProgressChanged = { newProgress -> progress = newProgress },
+            finishSwipeRefresh = {
+                isSwipeRefreshing = false
+            },
+            updateAddressBarAndHistory = ::updateAddressBarAndHistory,
+            onHttpAuthRequest = { handler, host, realm ->
+                authHandler = handler
+                authHost = host
+                authRealm = realm
+            },
+            onLinkLongClick = { link ->
+                linkToOpen = link
+            },
+        )
+    )
+
+    fun customLoadUrl(newUrl: String) {
+        //println("[DEBUG] customLoadUrl $newUrl")
+        systemSettings.urlBeingHandled = newUrl
+        val (schemeType, blockCause) = getBlockInfo(
+            url = newUrl,
+            blacklistRegexes = blacklistRegexes,
+            whitelistRegexes = whitelistRegexes,
+            userSettings = userSettings
+        )
+        if (blockCause != null) {
+            loadBlockedPage(
+                webView,
+                userSettings,
+                newUrl,
+                blockCause,
+            )
+            return
+        }
+        if (schemeType == SchemeType.FILE) {
+            val uri = newUrl.toUri()
+            val mimeType = getMimeType(context, uri)
+            val file = File(uri.path ?: "")
+            val pageContent = when {
+                !file.exists() -> generateFileMissingPage(file, userSettings.theme)
+                !isSupportedFileURLMimeType(mimeType) -> generateUnsupportedMimeTypePage(
+                    context, file, mimeType, userSettings.theme
+                )
+                else -> null
+            }
+            pageContent?.let {
+                webView.loadDataWithBaseURL(
+                    newUrl,
+                    it,
+                    "text/html",
+                    "UTF-8",
+                    null
+                )
+                return
+            }
+        }
+        webView.loadUrl(newUrl)
+    }
+
+    val cookieManager = CookieManager.getInstance()
+    cookieManager.setAcceptCookie(userSettings.acceptCookies)
+    cookieManager.setAcceptThirdPartyCookies(
+        webView, userSettings.acceptThirdPartyCookies
+    )
+    LaunchedEffect(Unit) {
+        WebViewNavigation.goHome(::customLoadUrl, systemSettings, userSettings)
+    }
+    val addressBarSearch: (String) -> Unit = { input ->
+        val searchUrl = resolveUrlOrSearch(
+            userSettings.searchProviderUrl, input.trim()
+        )
+        if (searchUrl.isNotBlank() && (searchUrl != systemSettings.currentUrl || userSettings.allowRefresh)) {
+            webView.requestFocus()
+            customLoadUrl(searchUrl)
+        }
+    }
+//    focusManager.clearFocus()
+//    WebViewNavigation.goHome(
+//        ::customLoadUrl, systemSettings, userSettings
+//    )
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            val elapsed = System.currentTimeMillis() - lastTouchTime
+            if (elapsed >= 120_000L) { // 1 minuta
+                WebViewNavigation.goHome(::customLoadUrl, systemSettings, userSettings)
+                lastTouchTime = System.currentTimeMillis() // reset nakon povratka
+            }
+            delay(2_000L) // provjera svake sekunde
+        }
+    }
+
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(touchModifier)
+            .windowInsetsPadding(userSettings.webViewInset.toWindowInsets())
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            if (showAddressBar) {
+                AddressBar(
+                    urlBarText = urlBarText,
+                    onUrlBarTextChange = { urlBarText = it },
+                    hasFocus = addressBarHasFocus,
+                    onFocusChanged = { focusState -> addressBarHasFocus = focusState.isFocused },
+                    addressBarSearch = addressBarSearch,
+                    customLoadUrl = ::customLoadUrl,
+                )
+            }
+
+            Box(modifier = Modifier.weight(1f)) {
+                AndroidView(
+                    factory = { ctx ->
+                        var initialUrl = lastVisitedUrl
+
+                        if (systemSettings.intentUrl.isNotEmpty()) {
+                            initialUrl = systemSettings.intentUrl
+                            systemSettings.intentUrl = ""
+                        } else if (systemSettings.isFreshLaunch) {
+                            systemSettings.isFreshLaunch = false
+                            if (userSettings.resetOnLaunch) {
+                                initialUrl = userSettings.homeUrl
+                                systemSettings.clearHistory()
+                            }
+                        }
+
+                        urlBarText = urlBarText.copy(text = initialUrl)
+
+                        fun initWebviewApply(initialUrl: String) = webView.apply {
+                            customLoadUrl(initialUrl)
+                        }
+
+                        if (userSettings.allowRefresh) {
+                            WebviewAwareSwipeRefreshLayout(ctx, webView).apply {
+                                setOnRefreshListener {
+                                    isSwipeRefreshing = true
+                                    WebViewNavigation.refresh(::customLoadUrl, systemSettings, userSettings)
+                                }
+                                addView(initWebviewApply(initialUrl))
+                            }
+                        } else {
+                            initWebviewApply(initialUrl)
+                        }
+                    },
+                    update = { view ->
+                        if (view is SwipeRefreshLayout) {
+                            view.isRefreshing = isSwipeRefreshing
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                if (progress < 100) {
+                    LinearProgressIndicator(
+                        progress = { progress / 100f },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                    )
+                }
+            }
+        }
+
+//        if (!isLocked) {
+//            Box(modifier = Modifier
+//                .fillMaxSize()
+//                .background(Color.Transparent)) {
+//                FloatingMenuButton(
+//                    onHomeClick = {
+//                        focusManager.clearFocus()
+//                        WebViewNavigation.goHome(
+//                            ::customLoadUrl, systemSettings, userSettings
+//                        )
+//                    },
+//                    onLockClick = {
+//                        focusManager.clearFocus()
+//                        tryLockTask(activity, showToast)
+//                    },
+//                    navController = navController
+//                )
+//            }
+//        }
+    }
+
+    if (userSettings.resetOnInactivitySeconds >= Constants.MIN_INACTIVITY_TIMEOUT_SECONDS) {
+        InactivityTimeoutHandler(systemSettings, userSettings, ::customLoadUrl)
+    }
+
+    if (
+        userSettings.kioskControlPanelRegion != KioskControlPanelRegionOption.DISABLED
+        || userSettings.backButtonHoldAction == BackButtonHoldActionOption.OPEN_KIOSK_CONTROL_PANEL
+    ) {
+        KioskControlPanel(10, ::customLoadUrl)
+    }
+
+    BackPressHandler(::customLoadUrl)
+
+    BasicAuthDialog(authHandler, authHost, authRealm) { authHandler = null }
+
+    LinkOptionsDialog(
+        link = linkToOpen,
+        onDismiss = { linkToOpen = null },
+        onOpenLink = { url -> customLoadUrl(url) },
+    )
+}
