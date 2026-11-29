@@ -78,7 +78,7 @@ fun ScreenSaverContent() {
     ) {
         Text(
             text = timeFormat.format(now),
-            fontSize = 200.sp,
+            fontSize = 150.sp,
             fontWeight = FontWeight.Bold,
             color = Color.White
         )
