@@ -235,7 +235,7 @@ fun WebviewScreen(navController: NavController) {
     LaunchedEffect(Unit) {
         while (true) {
             val elapsed = System.currentTimeMillis() - lastTouchTime
-            if (elapsed >= 120_000L) { // 1 minuta
+            if (elapsed >= 3_600_000L) { // 1 minuta
                 WebViewNavigation.goHome(::customLoadUrl, systemSettings, userSettings)
                 lastTouchTime = System.currentTimeMillis() // reset nakon povratka
             }
