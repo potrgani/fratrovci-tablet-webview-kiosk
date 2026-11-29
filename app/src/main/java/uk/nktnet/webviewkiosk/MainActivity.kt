@@ -51,11 +51,12 @@ import uk.nktnet.webviewkiosk.utils.tryLockTask
 import uk.nktnet.webviewkiosk.utils.tryUnlockTask
 import android.os.Handler
 import android.os.Looper
+import android.view.MotionEvent
 
 class MainActivity : AppCompatActivity() {
     private val kioskPin = "1709"
 
-    private val inactivityTimeout = 60000L // 1 minuta neaktivnosti
+    private val inactivityTimeout = 600000L // 1 minuta neaktivnosti
     private val inactivityHandler = Handler(Looper.getMainLooper())
     private val inactivityRunnable = Runnable {
         startActivity(Intent(this, ScreenSaverActivity::class.java))
@@ -252,6 +253,13 @@ class MainActivity : AppCompatActivity() {
         super.onUserInteraction()
         InactivityStateSingleton.onUserInteraction()
         resetInactivityTimer()
+    }
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.action == MotionEvent.ACTION_DOWN) {
+            InactivityStateSingleton.onUserInteraction()
+            resetInactivityTimer()
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun onStop() {
